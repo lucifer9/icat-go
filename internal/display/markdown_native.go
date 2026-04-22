@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/arran4/md2png"
@@ -172,9 +173,7 @@ func renderMarkdownNative(data []byte, opts markdownNativeRenderOptions) (image.
 	}
 	if opts.PageEnd > opts.PageStart {
 		used = opts.PageEnd - opts.PageStart
-		if used < 1 {
-			used = 1
-		}
+		used = max(used, 1)
 	}
 	img := image.NewRGBA(image.Rect(0, 0, opts.Width, used))
 	draw.Draw(img, img.Bounds(), c.img, image.Point{}, draw.Src)
@@ -678,14 +677,10 @@ func markdownNativeFaceRegionScore(name string) int {
 }
 
 func markdownNativeFaceHasRegion(name, normalized, region string) bool {
-	for _, token := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+	tokens := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
 		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
-	}) {
-		if token == region {
-			return true
-		}
-	}
-	return strings.Contains(normalized, "cjk"+region) || strings.Contains(normalized, "pingfang"+region)
+	})
+	return slices.Contains(tokens, region) || strings.Contains(normalized, "cjk"+region) || strings.Contains(normalized, "pingfang"+region)
 }
 
 func markdownNativeFaceWeightScore(name string) int {
@@ -745,7 +740,7 @@ func (c *markdownNativeCanvas) renderBlock(node ast.Node, md []byte, indent int)
 	case *ast.List:
 		c.renderList(n, md, indent, 0)
 	case *ast.FencedCodeBlock, *ast.CodeBlock:
-		text := strings.TrimRight(string(node.Text(md)), "\n")
+		text := strings.TrimRight(string(n.Lines().Value(md)), "\n")
 		c.addVSpace(4)
 		c.drawCodeBlock(text, c.margin+indent, c.width-c.margin, c.baseSize*0.95)
 	case *ast.Blockquote:
@@ -832,7 +827,7 @@ func (c *markdownNativeCanvas) renderListItem(item *ast.ListItem, md []byte, mar
 			c.renderList(n, md, contentLeft-(c.margin+level*32), level+1)
 		case *ast.FencedCodeBlock, *ast.CodeBlock:
 			ensureMarker(startY + int(c.baseSize))
-			text := strings.TrimRight(string(child.Text(md)), "\n")
+			text := strings.TrimRight(string(child.Lines().Value(md)), "\n")
 			c.drawCodeBlock(text, contentLeft, c.width-c.margin, c.baseSize*0.95)
 		default:
 			c.renderBlock(child, md, contentLeft-c.margin)
@@ -988,7 +983,13 @@ func (c *markdownNativeCanvas) collectInlineTokens(node ast.Node, md []byte, rol
 			*out = append(*out, markdownNativeToken{text: label, role: role, size: size, color: color.RGBA{0x06, 0x4F, 0xBD, 0xFF}, underline: true})
 		case *ast.Image:
 			dest := strings.TrimSpace(string(n.Destination))
-			alt := strings.TrimSpace(string(n.Text(md)))
+			var altBytes []byte
+			for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+				if t, ok := c.(*ast.Text); ok {
+					altBytes = append(altBytes, t.Segment.Value(md)...)
+				}
+			}
+			alt := strings.TrimSpace(string(altBytes))
 			img, err := c.loadImage(dest)
 			if err == nil {
 				*out = append(*out, markdownNativeToken{image: img, center: true})
@@ -1021,7 +1022,13 @@ func (c *markdownNativeCanvas) collectInlineTokens(node ast.Node, md []byte, rol
 			}
 			c.collectInlineTokens(n, md, nextRole, size, col, out)
 		case *ast.CodeSpan:
-			*out = append(*out, markdownNativeToken{text: string(n.Text(md)), role: markdownNativeMono, size: size * 0.95, color: col})
+			var codeBytes []byte
+			for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+				if t, ok := c.(*ast.Text); ok {
+					codeBytes = append(codeBytes, t.Segment.Value(md)...)
+				}
+			}
+			*out = append(*out, markdownNativeToken{text: string(codeBytes), role: markdownNativeMono, size: size * 0.95, color: col})
 		default:
 			if child.HasChildren() {
 				c.collectInlineTokens(child, md, role, size, col, out)
@@ -1097,7 +1104,7 @@ func (c *markdownNativeCanvas) wrapPlainLines(role markdownNativeFontRole, size 
 		return nil, err
 	}
 	var lines []string
-	for _, raw := range strings.Split(text, "\n") {
+	for raw := range strings.SplitSeq(text, "\n") {
 		if raw == "" {
 			lines = append(lines, "")
 			continue
@@ -1398,9 +1405,3 @@ func (c *markdownNativeCanvas) addVSpace(px int) {
 	c.cursorY += px
 }
 
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
