@@ -316,6 +316,23 @@ func TestMarkdownMissingFontWarningMentionsIncompatibleFont(t *testing.T) {
 	}
 }
 
+func TestRenderMarkdownTightListRendersItemText(t *testing.T) {
+	tmp := t.TempDir()
+	one, err := renderMarkdown([]byte("- one\n"), tmp, 800)
+	if err != nil {
+		t.Fatalf("renderMarkdown single failed: %v", err)
+	}
+	three, err := renderMarkdown([]byte("- one\n- two\n- three\n"), tmp, 800)
+	if err != nil {
+		t.Fatalf("renderMarkdown triple failed: %v", err)
+	}
+	delta := three.Bounds().Dy() - one.Bounds().Dy()
+	if delta < 20 {
+		t.Fatalf("expected tight-list items to add vertical space; one=%d three=%d (delta=%d)",
+			one.Bounds().Dy(), three.Bounds().Dy(), delta)
+	}
+}
+
 func TestErrorsPermission(t *testing.T) {
 	if !errorsPermission(&fs.PathError{Op: "open", Path: "fonts", Err: fs.ErrPermission}) {
 		t.Fatal("expected fs.ErrPermission to be treated as permission error")

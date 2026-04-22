@@ -735,7 +735,7 @@ func (c *markdownNativeCanvas) renderBlock(node ast.Node, md []byte, indent int)
 		c.collectInlineTokens(n, md, markdownNativeBold, size, c.theme.FG, &tokens)
 		c.drawTokens(tokens, c.margin+indent, c.width-c.margin)
 		c.addVSpace(int(c.baseSize * 0.5))
-	case *ast.Paragraph:
+	case *ast.Paragraph, *ast.TextBlock:
 		var tokens []markdownNativeToken
 		c.collectInlineTokens(n, md, markdownNativeRegular, c.baseSize, c.theme.FG, &tokens)
 		if len(tokens) > 0 {
@@ -819,7 +819,7 @@ func (c *markdownNativeCanvas) renderListItem(item *ast.ListItem, md []byte, mar
 	}
 	for child := item.FirstChild(); child != nil; child = child.NextSibling() {
 		switch n := child.(type) {
-		case *ast.Paragraph:
+		case *ast.Paragraph, *ast.TextBlock:
 			var tokens []markdownNativeToken
 			c.collectInlineTokens(n, md, markdownNativeRegular, c.baseSize, c.theme.FG, &tokens)
 			metrics := c.drawTokens(tokens, contentLeft, c.width-c.margin)
@@ -849,15 +849,12 @@ func (c *markdownNativeCanvas) drawMarker(marker string, baseline, markerLeft, m
 		return
 	}
 	width := c.measureString(face, marker)
-	x := markerRight - width
-	if x < markerLeft {
-		x = markerLeft
-	}
+	x := max(markerRight-width, markerLeft)
 	var d font.Drawer
 	d.Dst = c.img
 	d.Src = image.NewUniform(c.theme.FG)
 	d.Face = face
-	d.Dot = fixed.P(x, baseline)
+	d.Dot = fixed.P(x, c.visibleY(baseline))
 	d.DrawString(marker)
 }
 
@@ -888,24 +885,18 @@ func (c *markdownNativeCanvas) renderTable(tbl *extensionAST.Table, md []byte, i
 		return
 	}
 	border := 1
-	padding := int(c.baseSize * 0.6)
-	if padding < 8 {
-		padding = 8
-	}
+	padding := max(int(c.baseSize*0.6), 8)
 	availableWidth := c.width - c.margin - (c.margin + indent)
-	colWidth := (availableWidth - border*(colCount+1)) / colCount
-	if colWidth < 60 {
-		colWidth = 60
-	}
+	colWidth := max((availableWidth-border*(colCount+1))/colCount, 60)
 	tableLeft := c.margin + indent
 	tableRight := tableLeft + colCount*colWidth + border*(colCount+1)
-	if tableRight > c.width-c.margin {
-		tableRight = c.width - c.margin
-	}
+	tableRight = min(tableRight, c.width-c.margin)
 	borderColor := image.NewUniform(c.theme.HRule)
 	lineTop := c.cursorY
-	c.ensureHeight(lineTop + border)
-	draw.Draw(c.img, image.Rect(tableLeft, lineTop, tableRight, lineTop+border), borderColor, image.Point{}, draw.Src)
+	if clipped, ok := c.clipRect(image.Rect(tableLeft, lineTop, tableRight, lineTop+border)); ok {
+		c.ensureHeight(clipped.Max.Y)
+		draw.Draw(c.img, clipped, borderColor, image.Point{}, draw.Src)
+	}
 	y := lineTop + border
 	for _, row := range rows {
 		rowTop := y
@@ -931,15 +922,19 @@ func (c *markdownNativeCanvas) renderTable(tbl *extensionAST.Table, md []byte, i
 			}
 		}
 		rowBottom := rowTop + maxHeight + 2*padding
-		c.ensureHeight(rowBottom + border)
-		draw.Draw(c.img, image.Rect(tableLeft, rowBottom, tableRight, rowBottom+border), borderColor, image.Point{}, draw.Src)
+		if clipped, ok := c.clipRect(image.Rect(tableLeft, rowBottom, tableRight, rowBottom+border)); ok {
+			c.ensureHeight(clipped.Max.Y)
+			draw.Draw(c.img, clipped, borderColor, image.Point{}, draw.Src)
+		}
 		y = rowBottom + border
 	}
 	tableBottom := y - border
 	for col := 0; col <= colCount; col++ {
 		x := tableLeft + col*(colWidth+border)
-		c.ensureHeight(tableBottom + border)
-		draw.Draw(c.img, image.Rect(x, lineTop, x+border, tableBottom+border), borderColor, image.Point{}, draw.Src)
+		if clipped, ok := c.clipRect(image.Rect(x, lineTop, x+border, tableBottom+border)); ok {
+			c.ensureHeight(clipped.Max.Y)
+			draw.Draw(c.img, clipped, borderColor, image.Point{}, draw.Src)
+		}
 	}
 	c.cursorY = tableBottom + int(c.baseSize*0.7)
 }
@@ -1072,8 +1067,10 @@ func (c *markdownNativeCanvas) drawCodeBlock(text string, left, right int, size 
 	lineHeight := c.defaultLineHeight(size)
 	height := len(lines)*lineHeight + 2*pad + 6
 	c.ensureHeight(top + height + 6)
-	rect := image.Rect(left, top, right, top+height)
-	draw.Draw(c.img, rect, image.NewUniform(c.theme.CodeBG), image.Point{}, draw.Src)
+	if clipped, ok := c.clipRect(image.Rect(left, top, right, top+height)); ok {
+		c.ensureHeight(clipped.Max.Y)
+		draw.Draw(c.img, clipped, image.NewUniform(c.theme.CodeBG), image.Point{}, draw.Src)
+	}
 	face, err := c.fonts.Mono.Face(size)
 	if err != nil {
 		c.cursorY = top + height + 6
@@ -1081,12 +1078,14 @@ func (c *markdownNativeCanvas) drawCodeBlock(text string, left, right int, size 
 	}
 	y := top + pad + c.faceAscent(face)
 	for _, line := range lines {
-		var d font.Drawer
-		d.Dst = c.img
-		d.Src = image.NewUniform(c.theme.FG)
-		d.Face = face
-		d.Dot = fixed.P(left+pad, y)
-		d.DrawString(line)
+		if c.intersectsPage(y-lineHeight, y) {
+			var d font.Drawer
+			d.Dst = c.img
+			d.Src = image.NewUniform(c.theme.FG)
+			d.Face = face
+			d.Dot = fixed.P(left+pad, c.visibleY(y))
+			d.DrawString(line)
+		}
 		y += lineHeight
 	}
 	c.cursorY = top + height + 6
