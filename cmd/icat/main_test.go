@@ -175,6 +175,23 @@ func TestIsMarkdownPath(t *testing.T) {
 	}
 }
 
+func TestHasImagePathExtension(t *testing.T) {
+	tests := map[string]bool{
+		"image.png":    true,
+		"photo.JPEG":   true,
+		"scan.tiff":    true,
+		"archive.tar":  false,
+		"document.pdf": false,
+		"README.md":    false,
+		"no-extension": false,
+	}
+	for path, want := range tests {
+		if got := hasImagePathExtension(path); got != want {
+			t.Fatalf("hasImagePathExtension(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
+
 func TestBuildSourcesWithMarkdownPage(t *testing.T) {
 	page := 7
 	sources := buildSources(cli{page: &page, kind: inputKindMarkdown, files: []string{"README.md"}})

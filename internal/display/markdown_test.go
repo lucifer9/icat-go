@@ -121,6 +121,61 @@ func TestSubImageKeepsChunkDimensions(t *testing.T) {
 	}
 }
 
+func TestMarkdownPageRectClampsWithinBounds(t *testing.T) {
+	bounds := image.Rect(0, 0, 100, 250)
+	if got := markdownPageRect(bounds, 0, 100); got != image.Rect(0, 0, 100, 100) {
+		t.Fatalf("unexpected first page rect: %v", got)
+	}
+	if got := markdownPageRect(bounds, 2, 100); got != image.Rect(0, 200, 100, 250) {
+		t.Fatalf("unexpected last partial page rect: %v", got)
+	}
+	if got := markdownPageRect(bounds, 99, 100); got != image.Rect(0, 249, 100, 250) {
+		t.Fatalf("unexpected clamped page rect: %v", got)
+	}
+}
+
+func TestMarkdownSessionMeasurePagesUsesRenderedHeight(t *testing.T) {
+	session := newMarkdownSession([]byte("# Title\n\nparagraph\n"), "", 800, 0)
+	defer session.Close()
+
+	rendered, err := session.renderFull()
+	if err != nil {
+		t.Fatalf("renderFull failed: %v", err)
+	}
+	plan, err := session.measurePages(120)
+	if err != nil {
+		t.Fatalf("measurePages failed: %v", err)
+	}
+	if plan.TotalHeight != rendered.Bounds().Dy() {
+		t.Fatalf("unexpected total height: got %d want %d", plan.TotalHeight, rendered.Bounds().Dy())
+	}
+	if plan.TotalPages != markdownTotalPages(rendered.Bounds().Dy(), 120) {
+		t.Fatalf("unexpected page count: %d", plan.TotalPages)
+	}
+}
+
+func TestMarkdownSessionRenderPageUsesMeasuredPageHeight(t *testing.T) {
+	data := []byte(strings.Repeat("paragraph line that wraps onto the page width\n\n", 80))
+	session := newMarkdownSession(data, "", 800, 0)
+	defer session.Close()
+
+	plan, err := session.measurePages(120)
+	if err != nil {
+		t.Fatalf("measurePages failed: %v", err)
+	}
+	if plan.TotalPages < 2 {
+		t.Fatalf("expected multiple pages, got %d", plan.TotalPages)
+	}
+
+	page, err := session.renderPage(1, plan.PageHeight)
+	if err != nil {
+		t.Fatalf("renderPage failed: %v", err)
+	}
+	if got := page.Bounds().Dy(); got != plan.PageHeight {
+		t.Fatalf("unexpected page height: got %d want %d", got, plan.PageHeight)
+	}
+}
+
 func TestRenderMarkdownUsesBaseDirForImages(t *testing.T) {
 	dir := t.TempDir()
 	imgPath := filepath.Join(dir, "inline.png")
@@ -137,6 +192,16 @@ func TestRenderMarkdownUsesBaseDirForImages(t *testing.T) {
 	}
 	if bounds.Dy() <= 0 {
 		t.Fatalf("unexpected image height: %d", bounds.Dy())
+	}
+}
+
+func TestParseMarkdownDocumentProducesAST(t *testing.T) {
+	doc := parseMarkdownDocument([]byte("# Title\n\nbody\n"))
+	if doc == nil {
+		t.Fatal("expected parsed document")
+	}
+	if doc.FirstChild() == nil {
+		t.Fatal("expected document children")
 	}
 }
 

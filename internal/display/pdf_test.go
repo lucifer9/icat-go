@@ -12,7 +12,6 @@ import (
 
 	pdfapi "github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
-	pdfmodel "github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 
 	"github.com/lucifer9/icat-go/internal/imgutil"
 )
@@ -236,60 +235,27 @@ func TestPreparePDFOutOfRangeClampsToLastPage(t *testing.T) {
 	}
 }
 
-func BenchmarkLoadPDFContext2SampleP100(b *testing.B) {
-	data := sampleImagePDFData(b)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		ctx, err := loadPDFContext(data)
-		if err != nil {
-			b.Fatalf("loadPDFContext failed: %v", err)
-		}
-		_ = ctx
+func TestLoadPDFContextStartsUnoptimized(t *testing.T) {
+	data := sampleImagePDFData(t)
+	ctx, err := loadPDFContext(data)
+	if err != nil {
+		t.Fatalf("loadPDFContext failed: %v", err)
+	}
+	if ctx.Optimized {
+		t.Fatal("expected validated PDF context to start unoptimized")
 	}
 }
 
-func BenchmarkReadPDFContext2SampleP100(b *testing.B) {
-	data := sampleImagePDFData(b)
-	conf := pdfmodel.NewDefaultConfiguration()
-	conf.Cmd = defaultPDFCmd
-	conf.ValidationMode = pdfmodel.ValidationRelaxed
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		ctx, err := pdfapi.ReadContext(bytes.NewReader(data), conf)
-		if err != nil {
-			b.Fatalf("ReadContext failed: %v", err)
-		}
-		_ = ctx
+func TestEnsurePDFOptimizedMarksContextOptimized(t *testing.T) {
+	data := sampleImagePDFData(t)
+	ctx, err := loadPDFContext(data)
+	if err != nil {
+		t.Fatalf("loadPDFContext failed: %v", err)
 	}
-}
-
-func BenchmarkReadValidatePDFContext2SampleP100(b *testing.B) {
-	data := sampleImagePDFData(b)
-	conf := pdfmodel.NewDefaultConfiguration()
-	conf.Cmd = defaultPDFCmd
-	conf.ValidationMode = pdfmodel.ValidationRelaxed
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		ctx, err := pdfapi.ReadAndValidate(bytes.NewReader(data), conf)
-		if err != nil {
-			b.Fatalf("ReadAndValidate failed: %v", err)
-		}
-		_ = ctx
+	if err := ensurePDFOptimized(ctx); err != nil {
+		t.Fatalf("ensurePDFOptimized failed: %v", err)
 	}
-}
-
-func BenchmarkPreparePDF2SampleP100(b *testing.B) {
-	data := sampleImagePDFData(b)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		result, err := preparePDF(data, "sample-image.pdf", 100)
-		if err != nil {
-			b.Fatalf("preparePDF failed: %v", err)
-		}
-		_ = result
+	if !ctx.Optimized {
+		t.Fatal("expected PDF context to be optimized after ensurePDFOptimized")
 	}
 }
