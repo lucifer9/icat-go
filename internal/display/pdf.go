@@ -108,6 +108,9 @@ func preparePDF(data []byte, label string, page int) (pdfResult, error) {
 
 	effectivePage, warning := clampPDFPage(page, ctx.PageCount, label)
 	if effectivePage > 0 {
+		if err := ensurePDFOptimized(ctx); err != nil {
+			return pdfResult{}, fmt.Errorf("failed to prepare PDF %s image data: %w", label, err)
+		}
 		imageData, imageErr := extractLargestImage(ctx, effectivePage)
 		if imageErr == nil {
 			return pdfResult{warning: warning, imageData: imageData}, nil
@@ -131,6 +134,9 @@ func preparePDF(data []byte, label string, page int) (pdfResult, error) {
 		return pdfResult{warning: warning, text: text}, nil
 	}
 
+	if err := ensurePDFOptimized(ctx); err != nil {
+		return pdfResult{}, fmt.Errorf("failed to prepare PDF %s image data: %w", label, err)
+	}
 	imageData, imageErr := extractLargestImage(ctx, effectivePage)
 	if imageErr == nil {
 		return pdfResult{warning: warning, imageData: imageData}, nil
@@ -152,7 +158,14 @@ func loadPDFContext(data []byte) (*pdfmodel.Context, error) {
 	conf := pdfmodel.NewDefaultConfiguration()
 	conf.Cmd = defaultPDFCmd
 	conf.ValidationMode = pdfmodel.ValidationRelaxed
-	return pdfapi.ReadValidateAndOptimize(bytes.NewReader(data), conf)
+	return pdfapi.ReadAndValidate(bytes.NewReader(data), conf)
+}
+
+func ensurePDFOptimized(ctx *pdfmodel.Context) error {
+	if ctx == nil || ctx.Optimized {
+		return nil
+	}
+	return pdfapi.OptimizeContext(ctx)
 }
 
 func extractTextPDFCPU(ctx *pdfmodel.Context, raw []byte, page int) (string, error) {

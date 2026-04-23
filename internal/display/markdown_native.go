@@ -38,6 +38,8 @@ type markdownNativeRenderOptions struct {
 	BaseDir      string
 	Theme        md2png.Theme
 	Fonts        *markdownNativeFonts
+	Document     ast.Node
+	ImageCache   map[string]image.Image
 	PageStart    int
 	PageEnd      int
 	MeasureOnly  bool
@@ -153,14 +155,12 @@ func renderMarkdownNative(data []byte, opts markdownNativeRenderOptions) (image.
 	if opts.Fonts == nil || opts.Fonts.Regular == nil {
 		return nil, fmt.Errorf("missing native Markdown fonts")
 	}
-	defer opts.Fonts.Close()
 
 	c := newMarkdownNativeCanvas(opts)
-	parser := goldmark.New(
-		goldmark.WithExtensions(extension.GFM),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
-	)
-	doc := parser.Parser().Parse(text.NewReader(data))
+	doc := opts.Document
+	if doc == nil {
+		doc = parseMarkdownDocument(data)
+	}
 	for node := doc.FirstChild(); node != nil; node = node.NextSibling() {
 		c.renderBlock(node, data, 0)
 	}
@@ -180,6 +180,14 @@ func renderMarkdownNative(data []byte, opts markdownNativeRenderOptions) (image.
 	return img, nil
 }
 
+func parseMarkdownDocument(data []byte) ast.Node {
+	parser := goldmark.New(
+		goldmark.WithExtensions(extension.GFM),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
+	)
+	return parser.Parser().Parse(text.NewReader(data))
+}
+
 func newMarkdownNativeCanvas(opts markdownNativeRenderOptions) *markdownNativeCanvas {
 	pageStart := opts.PageStart
 	pageEnd := opts.PageEnd
@@ -195,6 +203,10 @@ func newMarkdownNativeCanvas(opts markdownNativeRenderOptions) *markdownNativeCa
 	if !opts.MeasureOnly {
 		draw.Draw(img, img.Bounds(), image.NewUniform(opts.Theme.BG), image.Point{}, draw.Src)
 	}
+	imageCache := opts.ImageCache
+	if imageCache == nil {
+		imageCache = make(map[string]image.Image)
+	}
 	return &markdownNativeCanvas{
 		img:         img,
 		width:       opts.Width,
@@ -208,7 +220,7 @@ func newMarkdownNativeCanvas(opts markdownNativeRenderOptions) *markdownNativeCa
 		theme:       opts.Theme,
 		fonts:       opts.Fonts,
 		baseDir:     opts.BaseDir,
-		imageCache:  make(map[string]image.Image),
+		imageCache:  imageCache,
 	}
 }
 
@@ -1404,4 +1416,3 @@ func scaleMarkdownImageToWidth(img image.Image, maxWidth int) image.Image {
 func (c *markdownNativeCanvas) addVSpace(px int) {
 	c.cursorY += px
 }
-

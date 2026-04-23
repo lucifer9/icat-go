@@ -240,6 +240,9 @@ func dispatch(src source, ts term.Size, tmux bool) error {
 		if strings.EqualFold(filepath.Ext(src.path), ".pdf") {
 			return display.PDF(src.path, src.page, ts, tmux)
 		}
+		if hasImagePathExtension(src.path) {
+			return display.Image(src.path, ts, tmux)
+		}
 		if err := archiveview.Archive(src.path, src.page, ts, tmux); err == nil {
 			return nil
 		} else {
@@ -267,6 +270,15 @@ func dispatch(src source, ts term.Size, tmux bool) error {
 func isMarkdownPath(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".md", ".markdown":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasImagePathExtension(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif":
 		return true
 	default:
 		return false

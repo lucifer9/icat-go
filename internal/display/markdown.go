@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/arran4/md2png"
+	"github.com/yuin/goldmark/ast"
 
 	"github.com/lucifer9/icat-go/internal/imgutil"
 	"github.com/lucifer9/icat-go/internal/kitty"
@@ -60,6 +61,24 @@ type markdownPagePlan struct {
 	TotalHeight int
 	PageHeight  int
 	TotalPages  int
+}
+
+type markdownSession struct {
+	data            []byte
+	baseDir         string
+	width           int
+	fontSize        float64
+	imageCache      map[string]image.Image
+	resolution      markdownFontResolution
+	resolutionReady bool
+	nativeDoc       ast.Node
+	nativeDocReady  bool
+	rendered        image.Image
+	renderErr       error
+	renderedReady   bool
+	pagePlan        markdownPagePlan
+	pagePlanReady   bool
+	pageHeight      int
 }
 
 type MarkdownOptions struct {
@@ -112,17 +131,27 @@ func MarkdownFromBytesPageWithOptions(data []byte, opts MarkdownOptions, ts term
 }
 
 func markdownFromBytes(data []byte, baseDir string, opts MarkdownOptions, ts term.Size, tmux bool) error {
-	rendered, warning, err := renderMarkdownDetailed(data, baseDir, ts.PixelWidth, opts.FontSizePt)
-	if warning != "" {
+	session := newMarkdownSession(data, baseDir, ts.PixelWidth, opts.FontSizePt)
+	defer session.Close()
+
+	pageHeight := markdownPageHeight(ts)
+	plan, err := session.measurePages(pageHeight)
+	if warning := session.Warning(); warning != "" {
 		_, _ = fmt.Fprintln(os.Stderr, warning)
 	}
 	if err != nil {
 		return err
 	}
-	if !markdownShouldPaginate(rendered.Bounds(), ts) {
+
+	if plan.TotalPages <= 1 {
+		rendered, err := session.renderFull()
+		if err != nil {
+			return err
+		}
 		return sendRenderedMarkdown(rendered, ts, tmux)
 	}
-	return runPagedMarkdown(data, baseDir, opts, ts, tmux)
+
+	return runPagedMarkdown(session, opts, ts, tmux, plan)
 }
 
 func renderMarkdown(data []byte, baseDir string, maxPixelWidth uint32) (image.Image, error) {
@@ -136,94 +165,36 @@ func renderMarkdownWithFontSize(data []byte, baseDir string, maxPixelWidth uint3
 }
 
 func renderMarkdownDetailed(data []byte, baseDir string, maxPixelWidth uint32, fontSizePt float64) (image.Image, string, error) {
-	width := markdownRenderWidth(maxPixelWidth)
-	fontSize := markdownFontSize(fontSizePt)
-	opts := md2png.RenderOptions{
-		Width:        width,
-		Margin:       defaultMarkdownMargin,
-		BaseFontSize: fontSize,
-		BaseDir:      baseDir,
-	}
-	resolution := markdownResolvedFonts(fontSize)
-	if resolution.native != nil {
-		rendered, err := renderMarkdownNative(data, markdownNativeRenderOptions{
-			Width:        width,
-			Margin:       defaultMarkdownMargin,
-			BaseFontSize: fontSize,
-			BaseDir:      baseDir,
-			Fonts:        resolution.native,
-		})
-		if err != nil {
-			return nil, resolution.warning, fmt.Errorf("failed to render Markdown: %w", err)
-		}
-		return rendered, resolution.warning, nil
-	}
-	if resolution.ok {
-		opts.Fonts = resolution.fonts
-	}
-	rendered, err := safeRenderMarkdown(data, opts)
-	if err != nil && opts.Fonts != (md2png.Fonts{}) {
-		warning := appendMarkdownWarning(resolution.warning, fmt.Sprintf("warning: Markdown font %s failed during rendering, falling back to the renderer default font", resolution.path))
-		opts.Fonts = md2png.Fonts{}
-		rendered, err = safeRenderMarkdown(data, opts)
-		resolution.warning = warning
-	}
+	session := newMarkdownSession(data, baseDir, maxPixelWidth, fontSizePt)
+	defer session.Close()
+
+	rendered, err := session.renderFull()
 	if err != nil {
-		return nil, resolution.warning, fmt.Errorf("failed to render Markdown: %w", err)
+		return nil, session.Warning(), err
 	}
-	return rendered, resolution.warning, nil
+	return rendered, session.Warning(), nil
 }
 
 func renderMarkdownPageDetailed(data []byte, baseDir string, maxPixelWidth uint32, pageIndex int, pageHeight int, fontSizePt float64) (image.Image, string, error) {
-	width := markdownRenderWidth(maxPixelWidth)
-	fontSize := markdownFontSize(fontSizePt)
-	resolution := markdownResolvedFonts(fontSize)
-	if resolution.native == nil {
-		rendered, warning, err := renderMarkdownDetailed(data, baseDir, maxPixelWidth, fontSize)
-		return rendered, warning, err
-	}
-	start := pageIndex * pageHeight
-	end := start + pageHeight
-	rendered, err := renderMarkdownNative(data, markdownNativeRenderOptions{
-		Width:        width,
-		Margin:       defaultMarkdownMargin,
-		BaseFontSize: fontSize,
-		BaseDir:      baseDir,
-		Fonts:        resolution.native,
-		PageStart:    start,
-		PageEnd:      end,
-	})
+	session := newMarkdownSession(data, baseDir, maxPixelWidth, fontSizePt)
+	defer session.Close()
+
+	rendered, err := session.renderPage(pageIndex, pageHeight)
 	if err != nil {
-		return nil, resolution.warning, fmt.Errorf("failed to render Markdown page: %w", err)
+		return nil, session.Warning(), err
 	}
-	return rendered, resolution.warning, nil
+	return rendered, session.Warning(), nil
 }
 
 func measureMarkdownPages(data []byte, baseDir string, maxPixelWidth uint32, pageHeight int, fontSizePt float64) (markdownPagePlan, string, error) {
-	width := markdownRenderWidth(maxPixelWidth)
-	fontSize := markdownFontSize(fontSizePt)
-	resolution := markdownResolvedFonts(fontSize)
-	if resolution.native == nil {
-		rendered, warning, err := renderMarkdownDetailed(data, baseDir, maxPixelWidth, fontSize)
-		if err != nil {
-			return markdownPagePlan{}, warning, err
-		}
-		height := rendered.Bounds().Dy()
-		return markdownPagePlan{TotalHeight: height, PageHeight: pageHeight, TotalPages: markdownTotalPages(height, pageHeight)}, warning, nil
-	}
-	measured, err := renderMarkdownNative(data, markdownNativeRenderOptions{
-		Width:        width,
-		Margin:       defaultMarkdownMargin,
-		BaseFontSize: fontSize,
-		BaseDir:      baseDir,
-		Fonts:        resolution.native,
-		MeasureOnly:  true,
-	})
+	session := newMarkdownSession(data, baseDir, maxPixelWidth, fontSizePt)
+	defer session.Close()
+
+	plan, err := session.measurePages(pageHeight)
 	if err != nil {
-		return markdownPagePlan{}, resolution.warning, fmt.Errorf("failed to measure Markdown: %w", err)
+		return markdownPagePlan{}, session.Warning(), err
 	}
-	height := measured.Bounds().Dy()
-	return markdownPagePlan{TotalHeight: height, PageHeight: pageHeight, TotalPages: markdownTotalPages(height, pageHeight)}, resolution.warning, nil
+	return plan, session.Warning(), nil
 }
 
 func safeRenderMarkdown(data []byte, opts md2png.RenderOptions) (img *image.RGBA, err error) {
@@ -235,20 +206,9 @@ func safeRenderMarkdown(data []byte, opts md2png.RenderOptions) (img *image.RGBA
 	return md2png.Render(data, opts)
 }
 
-func runPagedMarkdown(data []byte, baseDir string, opts MarkdownOptions, ts term.Size, tmux bool) error {
-	pageHeight := markdownPageHeight(ts)
-	plan, warning, err := measureMarkdownPages(data, baseDir, ts.PixelWidth, pageHeight, opts.FontSizePt)
-	if warning != "" {
-		_, _ = fmt.Fprintln(os.Stderr, warning)
-	}
-	if err != nil {
-		return err
-	}
+func runPagedMarkdown(session *markdownSession, opts MarkdownOptions, ts term.Size, tmux bool, plan markdownPagePlan) error {
 	if plan.TotalPages <= 1 {
-		rendered, warning, err := renderMarkdownDetailed(data, baseDir, ts.PixelWidth, opts.FontSizePt)
-		if warning != "" {
-			_, _ = fmt.Fprintln(os.Stderr, warning)
-		}
+		rendered, err := session.renderFull()
 		if err != nil {
 			return err
 		}
@@ -261,7 +221,7 @@ func runPagedMarkdown(data []byte, baseDir string, opts MarkdownOptions, ts term
 	}
 	interactive := term.IsTerminal(os.Stdout.Fd())
 	for {
-		if err := renderAndSendMarkdownPage(data, baseDir, current, plan, opts.FontSizePt, ts, tmux); err != nil {
+		if err := renderAndSendMarkdownPage(session, current, plan, ts, tmux); err != nil {
 			return err
 		}
 		if opts.Page != nil || !interactive || current >= plan.TotalPages {
@@ -278,11 +238,8 @@ func runPagedMarkdown(data []byte, baseDir string, opts MarkdownOptions, ts term
 	}
 }
 
-func renderAndSendMarkdownPage(data []byte, baseDir string, page int, plan markdownPagePlan, fontSizePt float64, ts term.Size, tmux bool) error {
-	rendered, warning, err := renderMarkdownPageDetailed(data, baseDir, ts.PixelWidth, page-1, plan.PageHeight, fontSizePt)
-	if warning != "" {
-		_, _ = fmt.Fprintln(os.Stderr, warning)
-	}
+func renderAndSendMarkdownPage(session *markdownSession, page int, plan markdownPagePlan, ts term.Size, tmux bool) error {
+	rendered, err := session.renderPage(page-1, plan.PageHeight)
 	if err != nil {
 		return err
 	}
@@ -662,6 +619,186 @@ func dedupeStrings(values []string) []string {
 		out = append(out, cleaned)
 	}
 	return out
+}
+
+func newMarkdownSession(data []byte, baseDir string, maxPixelWidth uint32, fontSizePt float64) *markdownSession {
+	return &markdownSession{
+		data:       data,
+		baseDir:    baseDir,
+		width:      markdownRenderWidth(maxPixelWidth),
+		fontSize:   markdownFontSize(fontSizePt),
+		imageCache: make(map[string]image.Image),
+	}
+}
+
+func (s *markdownSession) Close() {
+	if !s.resolutionReady || s.resolution.native == nil {
+		return
+	}
+	s.resolution.native.Close()
+	s.resolution.native = nil
+}
+
+func (s *markdownSession) Warning() string {
+	if !s.resolutionReady {
+		return ""
+	}
+	return s.resolution.warning
+}
+
+func (s *markdownSession) ensureResolution() {
+	if s.resolutionReady {
+		return
+	}
+	s.resolution = markdownResolvedFonts(s.fontSize)
+	s.resolutionReady = true
+}
+
+func (s *markdownSession) ensureNativeDocument() {
+	if s.nativeDocReady {
+		return
+	}
+	s.nativeDoc = parseMarkdownDocument(s.data)
+	s.nativeDocReady = true
+}
+
+func (s *markdownSession) renderFull() (image.Image, error) {
+	if s.renderedReady {
+		return s.rendered, s.renderErr
+	}
+	s.ensureResolution()
+
+	if s.resolution.native != nil {
+		s.ensureNativeDocument()
+		rendered, err := renderMarkdownNative(s.data, markdownNativeRenderOptions{
+			Width:        s.width,
+			Margin:       defaultMarkdownMargin,
+			BaseFontSize: s.fontSize,
+			BaseDir:      s.baseDir,
+			Fonts:        s.resolution.native,
+			Document:     s.nativeDoc,
+			ImageCache:   s.imageCache,
+		})
+		if err != nil {
+			s.renderErr = fmt.Errorf("failed to render Markdown: %w", err)
+		} else {
+			s.rendered = rendered
+		}
+		s.renderedReady = true
+		return s.rendered, s.renderErr
+	}
+
+	opts := md2png.RenderOptions{
+		Width:        s.width,
+		Margin:       defaultMarkdownMargin,
+		BaseFontSize: s.fontSize,
+		BaseDir:      s.baseDir,
+	}
+	if s.resolution.ok {
+		opts.Fonts = s.resolution.fonts
+	}
+	rendered, err := safeRenderMarkdown(s.data, opts)
+	if err != nil && opts.Fonts != (md2png.Fonts{}) {
+		s.resolution.warning = appendMarkdownWarning(s.resolution.warning, fmt.Sprintf("warning: Markdown font %s failed during rendering, falling back to the renderer default font", s.resolution.path))
+		opts.Fonts = md2png.Fonts{}
+		rendered, err = safeRenderMarkdown(s.data, opts)
+	}
+	if err != nil {
+		s.renderErr = fmt.Errorf("failed to render Markdown: %w", err)
+	} else {
+		s.rendered = rendered
+	}
+	s.renderedReady = true
+	return s.rendered, s.renderErr
+}
+
+func (s *markdownSession) measurePages(pageHeight int) (markdownPagePlan, error) {
+	if s.pagePlanReady && s.pageHeight == pageHeight {
+		return s.pagePlan, nil
+	}
+	s.ensureResolution()
+
+	height := 0
+	if s.resolution.native != nil {
+		s.ensureNativeDocument()
+		measured, err := renderMarkdownNative(s.data, markdownNativeRenderOptions{
+			Width:        s.width,
+			Margin:       defaultMarkdownMargin,
+			BaseFontSize: s.fontSize,
+			BaseDir:      s.baseDir,
+			Fonts:        s.resolution.native,
+			Document:     s.nativeDoc,
+			ImageCache:   s.imageCache,
+			MeasureOnly:  true,
+		})
+		if err != nil {
+			return markdownPagePlan{}, fmt.Errorf("failed to measure Markdown: %w", err)
+		}
+		height = measured.Bounds().Dy()
+	} else {
+		rendered, err := s.renderFull()
+		if err != nil {
+			return markdownPagePlan{}, err
+		}
+		height = rendered.Bounds().Dy()
+	}
+
+	s.pagePlan = markdownPagePlan{
+		TotalHeight: height,
+		PageHeight:  pageHeight,
+		TotalPages:  markdownTotalPages(height, pageHeight),
+	}
+	s.pageHeight = pageHeight
+	s.pagePlanReady = true
+	return s.pagePlan, nil
+}
+
+func (s *markdownSession) renderPage(pageIndex int, pageHeight int) (image.Image, error) {
+	s.ensureResolution()
+	if s.resolution.native != nil {
+		s.ensureNativeDocument()
+		start := pageIndex * pageHeight
+		end := start + pageHeight
+		rendered, err := renderMarkdownNative(s.data, markdownNativeRenderOptions{
+			Width:        s.width,
+			Margin:       defaultMarkdownMargin,
+			BaseFontSize: s.fontSize,
+			BaseDir:      s.baseDir,
+			Fonts:        s.resolution.native,
+			Document:     s.nativeDoc,
+			ImageCache:   s.imageCache,
+			PageStart:    start,
+			PageEnd:      end,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to render Markdown page: %w", err)
+		}
+		return rendered, nil
+	}
+
+	rendered, err := s.renderFull()
+	if err != nil {
+		return nil, err
+	}
+	return subImage(rendered, markdownPageRect(rendered.Bounds(), pageIndex, pageHeight)), nil
+}
+
+func markdownPageRect(bounds image.Rectangle, pageIndex int, pageHeight int) image.Rectangle {
+	if bounds.Empty() || pageHeight <= 0 {
+		return bounds
+	}
+	if pageIndex < 0 {
+		pageIndex = 0
+	}
+	top := bounds.Min.Y + pageIndex*pageHeight
+	if top >= bounds.Max.Y {
+		top = max(bounds.Max.Y-1, bounds.Min.Y)
+	}
+	bottom := minInt(top+pageHeight, bounds.Max.Y)
+	if bottom <= top {
+		bottom = minInt(top+1, bounds.Max.Y)
+	}
+	return image.Rect(bounds.Min.X, top, bounds.Max.X, bottom)
 }
 
 func sendRenderedMarkdown(img image.Image, ts term.Size, tmux bool) error {
