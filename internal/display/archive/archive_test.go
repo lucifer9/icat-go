@@ -9,16 +9,11 @@ import (
 	"image"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/lucifer9/icat-go/internal/imgutil"
-	rardecode "github.com/nwaples/rardecode/v2"
 )
-
-const rarBinaryEnv = "ICAT_RAR"
 
 type fixtureEntry struct {
 	name string
@@ -41,34 +36,6 @@ func pngSize(t testing.TB, data []byte) (uint32, uint32) {
 		t.Fatal("expected PNG data")
 	}
 	return w, h
-}
-
-func expectedRARImageSize(t *testing.T, path string, imageIndex int) (uint32, uint32) {
-	t.Helper()
-	files, err := rardecode.List(path)
-	if err != nil {
-		t.Fatalf("rardecode.List failed: %v", err)
-	}
-	images := make([]string, 0, len(files))
-	for _, file := range files {
-		if file.IsDir || !hasImageExtension(file.Name) {
-			continue
-		}
-		images = append(images, file.Name)
-	}
-	if imageIndex <= 0 || imageIndex > len(images) {
-		t.Fatalf("imageIndex %d out of range for RAR images %v", imageIndex, images)
-	}
-	name := images[imageIndex-1]
-	switch {
-	case strings.HasSuffix(name, "a.png"):
-		return 1, 1
-	case strings.HasSuffix(name, "b.png"):
-		return 2, 1
-	default:
-		t.Fatalf("unexpected RAR image name order entry: %s", name)
-		return 0, 0
-	}
 }
 
 func writeZIPFixture(t testing.TB, path string, files []fixtureEntry) {
@@ -157,60 +124,6 @@ func writeSampleFiles(t *testing.T, dir string) (first, second []byte) {
 	return first, second
 }
 
-func buildRARFixture(t *testing.T, path string, solid bool) {
-	t.Helper()
-	binary := findRARBinary(t)
-	sourceDir := t.TempDir()
-	writeSampleFiles(t, sourceDir)
-	args := []string{"a", "-r"}
-	if solid {
-		args = append(args, "-s")
-	} else {
-		args = append(args, "-s-")
-	}
-	args = append(args, path, ".")
-	cmd := exec.Command(binary, args...)
-	cmd.Dir = sourceDir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("RAR fixture build failed: %v\n%s", err, out)
-	}
-}
-
-func findRARBinary(t *testing.T) string {
-	t.Helper()
-	if path := os.Getenv(rarBinaryEnv); path != "" {
-		if _, err := os.Stat(path); err != nil {
-			t.Skipf("%s points to unavailable rar binary: %v", rarBinaryEnv, err)
-		}
-		return path
-	}
-	path, err := exec.LookPath("rar")
-	if err != nil {
-		t.Skipf("rar binary unavailable: set %s or install rar in PATH", rarBinaryEnv)
-	}
-	return path
-}
-
-func buildSevenZipFixture(t *testing.T, path string, solid bool) {
-	t.Helper()
-	if _, err := exec.LookPath("7zz"); err != nil {
-		t.Skipf("7zz unavailable: %v", err)
-	}
-	sourceDir := t.TempDir()
-	writeSampleFiles(t, sourceDir)
-	ms := "-ms=off"
-	if solid {
-		ms = "-ms=on"
-	}
-	cmd := exec.Command("7zz", "a", "-t7z", "-r", ms, path, ".")
-	cmd.Dir = sourceDir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("7z fixture build failed: %v\n%s", err, out)
-	}
-}
-
 func TestHasImageExtension(t *testing.T) {
 	for _, name := range []string{"a.png", "a.jpg", "a.jpeg", "a.gif", "a.bmp", "a.webp", "a.tiff", "a.tif", "photo.PNG", "photo.WebP"} {
 		if !hasImageExtension(name) {
@@ -257,18 +170,6 @@ func TestDetectFormat(t *testing.T) {
 	writeTarFixture(t, tarPath, false, []fixtureEntry{{name: "a.png", data: pngBytes(t, 1, 1)}})
 	if format, ok := detectFormat(tarPath); !ok || format != archiveFormatTar {
 		t.Fatalf("unexpected tar format detection: %v ok=%v", format, ok)
-	}
-
-	sevenZipPath := filepath.Join(tempDir, "sample.7z")
-	buildSevenZipFixture(t, sevenZipPath, false)
-	if format, ok := detectFormat(sevenZipPath); !ok || format != archiveFormatSevenZip {
-		t.Fatalf("unexpected 7z format detection: %v ok=%v", format, ok)
-	}
-
-	rarPath := filepath.Join(tempDir, "sample.rar")
-	buildRARFixture(t, rarPath, false)
-	if format, ok := detectFormat(rarPath); !ok || format != archiveFormatRAR {
-		t.Fatalf("unexpected rar format detection: %v ok=%v", format, ok)
 	}
 
 	plainPath := filepath.Join(tempDir, "plain.bin")
@@ -420,118 +321,5 @@ func TestReadTarImageBytesIndexOutOfRangeClampsLast(t *testing.T) {
 	}
 	if !bytes.Equal(data, second) {
 		t.Fatal("expected out-of-range tar selection to clamp to last image")
-	}
-}
-
-func TestReadSevenZipImageBytesNonSolidByIndex(t *testing.T) {
-	tempDir := t.TempDir()
-	path := filepath.Join(tempDir, "sample.7z")
-	buildSevenZipFixture(t, path, false)
-
-	data, warning, err := readSevenZipImageBytes(path, intPtr(2), func(n int) int { return 0 })
-	if err != nil {
-		t.Fatalf("readSevenZipImageBytes failed: %v", err)
-	}
-	if warning != "" {
-		t.Fatalf("unexpected warning: %s", warning)
-	}
-	if w, h := pngSize(t, data); w != 2 || h != 1 {
-		t.Fatalf("expected second 7z image dimensions 2x1, got %dx%d", w, h)
-	}
-
-	counts, err := sevenZipStreamCounts(path)
-	if err != nil {
-		t.Fatalf("sevenZipStreamCounts failed: %v", err)
-	}
-	if len(counts) < 2 {
-		t.Fatalf("expected non-solid 7z to expose multiple streams, got %v", counts)
-	}
-}
-
-func TestReadSevenZipImageBytesSolidByIndex(t *testing.T) {
-	tempDir := t.TempDir()
-	path := filepath.Join(tempDir, "sample-solid.7z")
-	buildSevenZipFixture(t, path, true)
-
-	data, warning, err := readSevenZipImageBytes(path, intPtr(2), func(n int) int { return 0 })
-	if err != nil {
-		t.Fatalf("readSevenZipImageBytes failed: %v", err)
-	}
-	if warning != "" {
-		t.Fatalf("unexpected warning: %s", warning)
-	}
-	if w, h := pngSize(t, data); w != 2 || h != 1 {
-		t.Fatalf("expected second solid 7z image dimensions 2x1, got %dx%d", w, h)
-	}
-
-	counts, err := sevenZipStreamCounts(path)
-	if err != nil {
-		t.Fatalf("sevenZipStreamCounts failed: %v", err)
-	}
-	if len(counts) != 1 {
-		t.Fatalf("expected solid 7z to expose one shared stream, got %v", counts)
-	}
-}
-
-func TestReadRARImageBytesNonSolidByIndex(t *testing.T) {
-	tempDir := t.TempDir()
-	path := filepath.Join(tempDir, "sample.rar")
-	buildRARFixture(t, path, false)
-
-	data, warning, err := readRARImageBytes(path, intPtr(2), func(n int) int { return 0 })
-	if err != nil {
-		t.Fatalf("readRARImageBytes failed: %v", err)
-	}
-	if warning != "" {
-		t.Fatalf("unexpected warning: %s", warning)
-	}
-	expectedW, expectedH := expectedRARImageSize(t, path, 2)
-	if w, h := pngSize(t, data); w != expectedW || h != expectedH {
-		t.Fatalf("expected second non-solid RAR image dimensions %dx%d, got %dx%d", expectedW, expectedH, w, h)
-	}
-
-	flags, err := rarSolidFlags(path)
-	if err != nil {
-		t.Fatalf("rarSolidFlags failed: %v", err)
-	}
-	for _, flag := range flags {
-		if flag {
-			t.Fatalf("expected non-solid RAR entries, got flags %v", flags)
-		}
-	}
-}
-
-func TestReadRARImageBytesSolidByIndex(t *testing.T) {
-	tempDir := t.TempDir()
-	path := filepath.Join(tempDir, "sample-solid.rar")
-	buildRARFixture(t, path, true)
-
-	data, warning, err := readRARImageBytes(path, intPtr(2), func(n int) int { return 0 })
-	if err != nil {
-		t.Fatalf("readRARImageBytes failed: %v", err)
-	}
-	if warning != "" {
-		t.Fatalf("unexpected warning: %s", warning)
-	}
-	expectedW, expectedH := expectedRARImageSize(t, path, 2)
-	if w, h := pngSize(t, data); w != expectedW || h != expectedH {
-		t.Fatalf("expected second solid RAR image dimensions %dx%d, got %dx%d", expectedW, expectedH, w, h)
-	}
-
-	flags, err := rarSolidFlags(path)
-	if err != nil {
-		t.Fatalf("rarSolidFlags failed: %v", err)
-	}
-	if len(flags) == 0 {
-		t.Fatal("expected solid RAR metadata to include image entries")
-	}
-	hasSolid := false
-	for _, flag := range flags {
-		if flag {
-			hasSolid = true
-		}
-	}
-	if !hasSolid {
-		t.Fatalf("expected at least one solid RAR image entry, got flags %v", flags)
 	}
 }

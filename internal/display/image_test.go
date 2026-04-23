@@ -3,7 +3,6 @@ package display
 import (
 	"bytes"
 	"image"
-	"os"
 	"testing"
 
 	"github.com/lucifer9/icat-go/internal/imgutil"
@@ -56,37 +55,5 @@ func TestPrepareImagePNGScaling(t *testing.T) {
 	}
 	if bytes.Equal(prepared.pngData, png) {
 		t.Fatal("expected scaled PNG to differ from original bytes")
-	}
-}
-
-func BenchmarkPrepareImageZipFixtureP11(b *testing.B) {
-	raw, err := os.ReadFile("/tmp/icat-bench-p11.png")
-	if err != nil {
-		b.Skipf("fixture not available: %v", err)
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		prepared, err := prepareImage(raw, 640)
-		if err != nil {
-			b.Fatalf("prepareImage failed: %v", err)
-		}
-		_ = prepared
-	}
-}
-
-func BenchmarkPrepareImageZipFixtureP11Wide(b *testing.B) {
-	raw, err := os.ReadFile("/tmp/icat-bench-p11.png")
-	if err != nil {
-		b.Skipf("fixture not available: %v", err)
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		prepared, err := prepareImage(raw, 2400)
-		if err != nil {
-			b.Fatalf("prepareImage failed: %v", err)
-		}
-		_ = prepared
 	}
 }

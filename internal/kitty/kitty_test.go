@@ -3,8 +3,6 @@ package kitty
 import (
 	"bytes"
 	"encoding/base64"
-	"io"
-	"os"
 	"strings"
 	"testing"
 
@@ -123,20 +121,5 @@ func TestWriteUnicodePlaceholdersRejectsOversizedGrid(t *testing.T) {
 	err := writeUnicodePlaceholders(&buf, 0x01020304, len(NumberToDiacritic), 1)
 	if err == nil {
 		t.Fatal("expected oversized placeholder grid to fail")
-	}
-}
-
-func BenchmarkWriteStaticImageZipFixtureP11(b *testing.B) {
-	png, err := os.ReadFile("/tmp/icat-bench-p11.png")
-	if err != nil {
-		b.Skipf("fixture not available: %v", err)
-	}
-	ts := term.Size{PixelWidth: 640, PixelHeight: 384, Cols: 80, Rows: 24}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if err := writeStaticImage(io.Discard, png, 640, 477, ts, false, 0); err != nil {
-			b.Fatalf("writeStaticImage failed: %v", err)
-		}
 	}
 }

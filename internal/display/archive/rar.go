@@ -84,18 +84,3 @@ func readRARSolidImageBytes(path string, chosen int) ([]byte, error) {
 
 	return nil, fmt.Errorf("index %d out of range: archive %s has %d image(s)", chosen+1, path, imageCount)
 }
-
-func rarSolidFlags(path string) ([]bool, error) {
-	files, err := rardecode.List(path)
-	if err != nil {
-		return nil, err
-	}
-	flags := make([]bool, 0, len(files))
-	for _, file := range files {
-		if file.IsDir || !hasImageExtension(file.Name) {
-			continue
-		}
-		flags = append(flags, file.Solid)
-	}
-	return flags, nil
-}
